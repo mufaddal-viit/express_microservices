@@ -1,0 +1,118 @@
+// Identity service database (identity_db). No other service reads these tables.
+
+generator client {
+  provider     = "prisma-client"
+  output       = "../src/generated/prisma"
+  moduleFormat = "esm"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum Role {
+  customer
+  admin
+}
+
+enum UserStatus {
+  active
+  suspended
+}
+
+enum TokenType {
+  email_verification
+  password_reset
+}
+
+model User {
+  // uuid(7) = time-ordered UUID → good index locality and natural sort for cursor pagination.
+  id              String     @id @default(uuid(7)) @db.Uuid
+  email           String     @unique // always stored lowercase
+  passwordHash    String     @map("password_hash")
+  name            String
+  role            Role       @default(customer)
+  status          UserStatus @default(active)
+  emailVerifiedAt DateTime?  @map("email_verified_at")
+  createdAt       DateTime   @default(now()) @map("created_at")
+  updatedAt       DateTime   @updatedAt @map("updated_at")
+
+  refreshTokens RefreshToken[]
+  tokens        UserToken[]
+  addresses     Address[]
+
+  @@map("users")
+}
+
+// One row per issued refresh token. We store only a SHA-256 hash: a DB leak
+// doesn't give attackers usable tokens. Tokens of one login session share a
+// familyId; if a revoked token is reused (theft!), the whole family is revoked.
+model RefreshToken {
+  id           String    @id @default(uuid(7)) @db.Uuid
+  userId       String    @map("user_id") @db.Uuid
+  tokenHash    String    @unique @map("token_hash")
+  familyId     String    @map("family_id") @db.Uuid
+  expiresAt    DateTime  @map("expires_at")
+  revokedAt    DateTime? @map("revoked_at")
+  replacedById String?   @map("replaced_by_id") @db.Uuid
+  createdAt    DateTime  @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([familyId])
+  @@map("refresh_tokens")
+}
+
+// Single-use tokens for email verification and password reset (also stored hashed).
+model UserToken {
+  id        String    @id @default(uuid(7)) @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  type      TokenType
+  tokenHash String    @unique @map("token_hash")
+  expiresAt DateTime  @map("expires_at")
+  usedAt    DateTime? @map("used_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, type])
+  @@map("user_tokens")
+}
+
+model Address {
+  id         String   @id @default(uuid(7)) @db.Uuid
+  userId     String   @map("user_id") @db.Uuid
+  fullName   String   @map("full_name")
+  phone      String
+  line1      String
+  line2      String?
+  city       String
+  state      String
+  postalCode String   @map("postal_code")
+  country    String   @db.Char(2) // ISO 3166-1 alpha-2, e.g. "IN"
+  isDefault  Boolean  @default(false) @map("is_default")
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("addresses")
+}
+
+// Transactional outbox: events are written here in the SAME transaction as the
+// business change, then a relay publishes them to RabbitMQ (relay arrives in Phase 2).
+// Guarantees: user saved ⇔ user.registered event eventually published.
+model OutboxEvent {
+  id            String    @id @db.Uuid // = event envelope id
+  type          String
+  payload       Json
+  correlationId String?   @map("correlation_id")
+  createdAt     DateTime  @default(now()) @map("created_at")
+  publishedAt   DateTime? @map("published_at")
+  attempts      Int       @default(0)
+
+  @@index([publishedAt, createdAt])
+  @@map("outbox_events")
+}

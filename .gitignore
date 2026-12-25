@@ -1,0 +1,14 @@
+node_modules/
+dist/
+coverage/
+.turbo/
+*.log
+.env
+.env.*
+!.env.example
+.claude/settings.local.json
+.worktrees/
+infra/keys/
+
+# Prisma generated client
+**/src/generated/
